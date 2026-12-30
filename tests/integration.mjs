@@ -1,110 +1,99 @@
-// Runs a production build with a disposable PostgreSQL database and local Supabase HTTP fixture.
+// Runs the Cloudflare build ("npm run cf:build" first) with a disposable local D1 database.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { execFile, spawn } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { setTimeout as wait } from "node:timers/promises";
 import { chromium } from "playwright-core";
-import { setup, save, sample } from "./database.mjs";
-import { randomUUID } from "node:crypto";
+import { sample } from "./database.mjs";
+import { createHash, randomUUID } from "node:crypto";
 import { services } from "../lib/services.ts";
-import { mkdir } from "node:fs/promises";
-const db = await setup();
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+const run = promisify(execFile);
+const wrangler = "node_modules/wrangler/bin/wrangler.js";
 const admin = "owner@example.test",
   password = randomUUID(),
-  secret = randomUUID(),
-  token = randomUUID();
-let fail = false,
-  requests = 0,
-  identity = admin;
-const api = createServer(async (req, res) => {
-  const url = new URL(req.url, "http://localhost");
-  const body = [];
-  for await (const chunk of req) body.push(chunk);
-  const data = body.length ? JSON.parse(Buffer.concat(body).toString()) : {};
-  function send(status, value) {
-    res.writeHead(status, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(value));
-  }
-
-  const user = {
-    id: randomUUID(),
-    email: identity,
-    email_confirmed_at: new Date().toISOString(),
-    role: "authenticated",
-  };
-  if (
-    url.pathname === "/auth/v1/token" &&
-    data.email === admin &&
-    data.password === password
-  )
-    return send(200, {
-      access_token: token,
-      refresh_token: randomUUID(),
-      expires_in: 3600,
-      token_type: "bearer",
-      user,
-    });
-  if (
-    url.pathname === "/auth/v1/user" &&
-    req.headers.authorization === "Bearer " + token
-  )
-    return send(200, user);
-  if (req.headers.apikey !== secret) return send(403, {});
-  if (url.pathname === "/rest/v1/rpc/save_enquiry") {
-    requests++;
-    await wait(400);
-    if (fail) return send(400, { message: "test database failure" });
-    return send(
-      200,
-      await save(db, data.payload, data.network_key, data.phone_key),
-    );
-  }
-  if (url.pathname === "/rest/v1/leads") {
-    const q = url.searchParams;
-    if (req.method === "PATCH") {
-      const id = q.get("id").slice(3);
-      const changed = await db.query(
-        "update leads set notes=$1,status=$2 where id=$3 returning id",
-        [data.notes, data.status, id],
-      );
-      return send(200, changed.rows[0]);
-    }
-  }
-  if (url.pathname === "/rest/v1/rpc/search_leads") {
-    const result = await db.query(
-      "select public.search_leads($1,$2,$3) response",
-      [data.term, data.filter_status, data.page_number],
-    );
-    return send(200, result.rows[0].response);
-  }
-  if (url.pathname === "/auth/v1/logout") return send(200, {});
-  send(400, {});
-});
-api.listen(0, "127.0.0.1");
-await once(api, "listening");
+  secret = randomUUID();
+const passwordHash = createHash("sha256").update(password).digest("hex");
+const dir = await mkdtemp(join(tmpdir(), "scalemerit-"));
+// Custom domains would make the local server pretend to be the live host.
+const config = JSON.parse(await readFile("wrangler.jsonc", "utf8"));
+delete config.routes;
+const configFile = "wrangler.test.json";
+await writeFile(configFile, JSON.stringify(config));
+await run(process.execPath, [
+  "node_modules/@opennextjs/cloudflare/dist/cli/index.js",
+  "populateCache",
+  "local",
+  "--config",
+  configFile,
+]);
+await run(process.execPath, [
+  wrangler,
+  "d1",
+  "migrations",
+  "apply",
+  "DB",
+  "--local",
+  "--persist-to",
+  dir,
+  "--config",
+  configFile,
+]);
+const store = join(dir, "v3/d1/miniflare-D1DatabaseObject");
+const file = (await readdir(store)).find(
+  (f) => f.endsWith(".sqlite") && !f.startsWith("metadata"),
+);
+const db = new DatabaseSync(join(store, file), { timeout: 5000 });
+const all = (sql) => db.prepare(sql).all();
+let requests = 0;
 const base = "http://127.0.0.1:3192";
 const server = spawn(
   process.execPath,
-  ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "3192"],
-  {
-    env: {
-      ...process.env,
-      ADMIN_EMAIL: admin,
-      SUPABASE_URL: "http://127.0.0.1:" + api.address().port,
-      SUPABASE_SECRET_KEY: secret,
-      SUPABASE_PUBLISHABLE_KEY: randomUUID(),
-    },
-    stdio: "inherit",
-  },
+  [
+    wrangler,
+    "dev",
+    "--config",
+    configFile,
+    "--ip",
+    "127.0.0.1",
+    "--port",
+    "3192",
+    "--persist-to",
+    dir,
+    "--var",
+    "ADMIN_EMAIL:" + admin,
+    "ADMIN_PASSWORD_HASH:" + passwordHash,
+    "LIMIT_SECRET:" + secret,
+  ],
+  { stdio: ["ignore", "ignore", "inherit"] },
 );
 let browser;
 try {
+  for (let i = 0; ; i++) {
+    if ((await fetch(base).catch(() => null))?.ok) break;
+    assert.ok(i < 100, "The local server did not start");
+    await wait(300);
+  }
   await mkdir("test-results", { recursive: true });
   browser = await chromium.launch({ channel: "chrome" });
   const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
   page.setDefaultTimeout(5000);
   page.on("pageerror", (e) => console.error(e.message));
+  await page.route("**/api/leads", async (route) => {
+    requests++;
+    await wait(400);
+    await route.continue();
+  });
   const dialog = page.locator("dialog");
   const form = dialog.locator("form");
   const input = (n) => form.locator('[name="' + n + '"]');
@@ -164,14 +153,14 @@ try {
   await form.locator(".error").waitFor();
   assert.equal(requests, 0);
   await input("phone").fill("98765 43210");
-  fail = true;
+  db.exec("alter table leads rename to leads_away");
   await submit.click();
   await form.locator(".fallback").waitFor();
   assert.equal(await input("name").inputValue(), "Test");
   assert.equal(await input("phone").inputValue(), "98765 43210");
   assert.equal(await form.locator(".fallback a").count(), 2);
   assert.equal(requests, 1);
-  fail = false;
+  db.exec("alter table leads_away rename to leads");
   await submit.dblclick();
   await dialog.locator(".thanks").waitFor();
   assert.match(await dialog.innerText(), /Thank you, we will call you soon./);
@@ -180,7 +169,7 @@ try {
     /School ERP/,
   );
   assert.equal(requests, 2);
-  const rows = (await db.query("select * from leads")).rows;
+  const rows = all("select * from leads");
   assert.equal(rows.length, 1);
   assert.equal(rows[0].phone, sample.phone);
   assert.equal(rows[0].utm_campaign, "launch");
@@ -204,8 +193,7 @@ try {
   await submit.click();
   await dialog.locator(".thanks").waitFor();
   assert.equal(
-    (await db.query("select phone from leads where requirement='Other'"))
-      .rows[0].phone,
+    all("select phone from leads where requirement='Other'")[0].phone,
     "+442079460018",
   );
   const post = async (obj) =>
@@ -243,7 +231,7 @@ try {
     assert.ok(
       html.includes('href="https://www.scalemerit.in/services/' + s.slug + '"'),
     );
-    assert.ok(!html.includes(secret));
+    assert.ok(!html.includes(secret) && !html.includes(passwordHash));
   }
   assert.equal((await page.request.get(base + "/privacy")).status(), 200);
   assert.equal((await page.request.get(base + "/missing")).status(), 404);
@@ -292,7 +280,8 @@ try {
   assert.ok(text.includes("'=1+1"));
   assert.ok(text.includes("'+442079460018"));
   await page.screenshot({ path: "test-results/admin.png", fullPage: true });
-  identity = "disallowed@example.test";
+  assert.equal(all("select * from admin_sessions").length, 1);
+  db.exec("delete from admin_sessions");
   await row.locator("textarea").fill("not allowed");
   await row.getByRole("button", { name: "Save" }).click();
   await row.getByText(/Couldn’t save/).waitFor();
@@ -300,19 +289,22 @@ try {
   await page.getByText(/Couldn’t load/).waitFor();
   await page.reload();
   await page.getByLabel("Email").waitFor();
-  identity = admin;
-  await page.reload();
+  await page.getByLabel("Email").fill(admin);
+  await page.getByLabel("Password").fill(password);
+  await page.getByText("Sign in", { exact: true }).click();
   await page.getByText("Sign out").click();
   await page.getByLabel("Email").waitFor();
   assert.ok(
     !(await page.context().cookies()).some((c) => c.name === "sm-admin"),
   );
+  assert.equal(all("select * from admin_sessions").length, 0);
   console.log(
     "PASS 18 canonical pages, privacy, 404, noindex, login, search, filter, update, CSV, revoked access and sign out",
   );
 } finally {
   await browser?.close();
   server.kill();
-  api.close();
-  await db.close();
+  db.close();
+  await rm(configFile, { force: true });
+  await rm(dir, { recursive: true, force: true });
 }

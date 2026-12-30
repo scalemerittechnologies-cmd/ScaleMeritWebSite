@@ -1,18 +1,24 @@
-import { PGlite } from "@electric-sql/pglite";
+import { getPlatformProxy } from "wrangler";
 import { readFile } from "node:fs/promises";
+import { saveEnquiry } from "../lib/store.ts";
+// Uses the same D1 engine that Cloudflare runs, with a disposable database.
 export async function setup() {
-  const db = new PGlite();
-  await db.exec(
-    "create role anon; create role authenticated; create role service_role bypassrls;",
+  const { env, dispose } = await getPlatformProxy({
+    persist: false,
+    remoteBindings: false,
+  });
+  const db = env.DB;
+  const sql = await readFile(
+    new URL("../migrations/0001_leads.sql", import.meta.url),
+    "utf8",
   );
-  await db.exec(
-    await readFile(
-      new URL("../supabase/migrations/001_leads.sql", import.meta.url),
-      "utf8",
-    ),
-  );
-  await db.exec("set role service_role");
-  return db;
+  const statements = sql
+    .replace(/^--.*$/gm, "")
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  await db.batch(statements.map((s) => db.prepare(s)));
+  return { db, close: dispose };
 }
 export const sample = {
   name: "Test",
@@ -21,10 +27,4 @@ export const sample = {
   requirement: "Hotel Software",
 };
 export const save = (db, payload = sample, network = "test", phone = "phone") =>
-  db
-    .query("select public.save_enquiry($1::jsonb,$2,$3) saved", [
-      JSON.stringify(payload),
-      network,
-      phone,
-    ])
-    .then((x) => x.rows[0].saved);
+  saveEnquiry(db, payload, network, phone);

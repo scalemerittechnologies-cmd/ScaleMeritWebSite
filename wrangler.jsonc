@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "scalemerit-website",
+  "account_id": "f175f8a9f4604e86f7faf3e29c811f4d",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "scalemerit-db",
+      "database_id": "db4373a6-d6a0-441f-bd87-89de749aefe5",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "routes": [
+    { "pattern": "www.scalemerit.in", "custom_domain": true },
+    { "pattern": "scalemerit.in", "custom_domain": true }
+  ],
+  "workers_dev": true,
+  "observability": { "enabled": true }
+}

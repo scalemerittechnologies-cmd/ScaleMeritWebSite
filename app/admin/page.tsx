@@ -1,5 +1,5 @@
 import { Brand } from "@/components/brand";
-import { authorized } from "@/lib/admin";
+import { authorized, configured } from "@/lib/admin";
 import { login, logout } from "./actions";
 import { Inbox } from "./inbox";
 export const metadata = {
@@ -13,12 +13,6 @@ export default async function Admin({
   searchParams: Promise<{ error?: string }>;
 }) {
   const admin = await authorized().catch(() => null);
-  const configured = !!(
-    process.env.SUPABASE_URL &&
-    process.env.SUPABASE_SECRET_KEY &&
-    process.env.SUPABASE_PUBLISHABLE_KEY &&
-    process.env.ADMIN_EMAIL
-  );
   return (
     <main className="wrap py-10">
       <div className="flex items-center justify-between">
@@ -34,9 +28,9 @@ export default async function Admin({
       ) : (
         <div className="max-w-md mx-auto py-16">
           <h1 className="text-3xl mb-8">Admin sign in</h1>
-          {!configured ? (
+          {!configured() ? (
             <p role="alert">
-              Admin access needs Supabase and an admin email. Check the server
+              Admin access needs an admin email and password. Check the server
               settings.
             </p>
           ) : (

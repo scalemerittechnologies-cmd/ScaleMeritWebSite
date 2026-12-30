@@ -9,3 +9,7 @@ next-env.d.ts
 .DS_Store
 *.log
 test-results/
+.open-next/
+.wrangler/
+.dev.vars*
+wrangler.test.json

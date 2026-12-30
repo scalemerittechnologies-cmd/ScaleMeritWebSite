@@ -4,7 +4,7 @@ import { whatsapp } from "@/lib/site";
 export function Brand() {
   return (
     <Link href="/" className="brand">
-      <Image src="/logo-icon.png" width={60} height={60} alt="" priority />
+      <Image src="/logo.webp" width={60} height={60} alt="" priority />
       <span>
         SCALE<span>MERIT</span> <small>TECHNOLOGIES</small>
       </span>

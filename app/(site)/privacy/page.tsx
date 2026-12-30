@@ -22,12 +22,12 @@ export default function Page() {
       </p>
       <h2>How we use and store it</h2>
       <p>
-        We use Supabase to store enquiries and restrict access to our
-        administrator. Our hosting provider processes requests to deliver and
-        protect this site. To limit spam, we temporarily store coded identifiers
-        based on phone numbers and network addresses. We keep enquiry details
-        while needed for follow-up and business records. We do not sell your
-        information.
+        We use Cloudflare to host this site and store enquiries, and restrict
+        access to our administrator. Cloudflare processes requests to deliver
+        and protect this site. To limit spam, we temporarily store coded
+        identifiers based on phone numbers and network addresses. We keep
+        enquiry details while needed for follow-up and business records. We do
+        not sell your information.
       </p>
       <h2>On your device</h2>
       <p>

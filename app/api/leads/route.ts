@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import { database } from "@/lib/database";
 import { leadSchema } from "@/lib/lead";
+import { saveEnquiry } from "@/lib/store";
 
 const fail = (status: number) => Response.json({ saved: false }, { status });
 export async function POST(req: Request) {
@@ -29,21 +30,19 @@ export async function POST(req: Request) {
     return Response.json({ errors }, { status: 422 });
   }
   try {
-    const secret = process.env.SUPABASE_SECRET_KEY;
+    const secret = process.env.LIMIT_SECRET;
     if (!secret) return fail(503);
     const hash = (key: string) =>
       createHmac("sha256", secret).update(key).digest("hex");
-    const header = process.env.VERCEL
-      ? "x-vercel-forwarded-for"
-      : process.env.TRUSTED_IP_HEADER;
-    const ip = header ? req.headers.get(header)?.split(",")[0].trim() : null;
-    const { data, error } = await database().rpc("save_enquiry", {
-      payload: result.data,
-      network_key: ip && isIP(ip) ? hash("ip:" + ip) : "shared",
-      phone_key: hash("phone:" + result.data.phone),
-    });
-    if (error || typeof data !== "boolean") return fail(503);
-    if (!data) return fail(429);
+    // Set by Cloudflare itself. Visitors cannot override it.
+    const ip = req.headers.get("cf-connecting-ip");
+    const saved = await saveEnquiry(
+      database(),
+      result.data,
+      ip && isIP(ip) ? hash("ip:" + ip) : "shared",
+      hash("phone:" + result.data.phone),
+    );
+    if (!saved) return fail(429);
     return Response.json({ saved: true }, { status: 201 });
   } catch {
     return fail(503);

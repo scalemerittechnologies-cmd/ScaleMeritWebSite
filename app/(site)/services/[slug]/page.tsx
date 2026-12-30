@@ -12,6 +12,7 @@ import { CrmPreview } from "@/components/crm-preview";
 import { MarketingWorkflow } from "@/components/marketing-workflow";
 import { MarketingReels } from "@/components/marketing-reels";
 type Props = { params: Promise<{ slug: string }> };
+export const dynamicParams = false;
 export const generateStaticParams = () =>
   services.map(({ slug }) => ({ slug }));
 async function getService({ params }: Props) {

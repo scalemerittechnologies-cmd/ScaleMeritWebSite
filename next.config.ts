@@ -1,8 +1,21 @@
 import type { NextConfig } from "next";
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
 
 const config: NextConfig = {
   devIndicators: false,
   poweredByHeader: false,
+  // Images are already sized. Cloudflare serves them as plain static files.
+  images: { unoptimized: true },
+  async redirects() {
+    return [
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "scalemerit.in" }],
+        destination: "https://www.scalemerit.in/:path*",
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     const headers = {
       "X-Content-Type-Options": "nosniff",
@@ -25,3 +38,5 @@ const config: NextConfig = {
   },
 };
 export default config;
+// Gives "npm run dev" a local copy of the D1 database.
+initOpenNextCloudflareForDev();

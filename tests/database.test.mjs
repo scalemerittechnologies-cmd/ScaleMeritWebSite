@@ -2,24 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, sample, save } from "./database.mjs";
 import { csv } from "../lib/records.ts";
-test("Migration, permissions, constraints and rate windows", async () => {
-  const db = await setup();
+import {
+  addSession,
+  changeLead,
+  endSession,
+  hasSession,
+  searchLeads,
+} from "../lib/store.ts";
+const count = async (db, table = "leads") =>
+  (await db.prepare("select count(*) n from " + table).first()).n;
+const find = (db, search, status = "", page = 0) =>
+  searchLeads(db, { search, status, page }, 25);
+
+test("Constraints, rate windows, search and updates", async () => {
+  const { db, close } = await setup();
   try {
-    for (const role of ["anon", "authenticated"]) {
-      await db.exec("set role " + role);
-      for (const query of [
-        "select * from leads",
-        "insert into leads default values",
-        "update leads set status='won'",
-        "select * from enquiry_limits",
-        "select public.search_leads('','',0)",
-      ])
-        await assert.rejects(db.query(query), /permission denied/);
-      await assert.rejects(save(db), /permission denied/);
-    }
-    await db.exec("set role service_role");
     for (const data of [
       { phone: "123" },
+      { phone: "+12345abc" },
       { requirement: "Other" },
       { requirement: "Fake" },
       { name: "" },
@@ -27,38 +27,59 @@ test("Migration, permissions, constraints and rate windows", async () => {
     ])
       await assert.rejects(
         save(db, { ...sample, ...data }),
-        /check constraint/,
+        /CHECK constraint/,
       );
+    // A rejected row must not use up the visitor's attempts.
+    assert.equal(await count(db, "enquiry_limits"), 0);
     for (let i = 0; i < 4; i++) assert.equal(await save(db), i < 3);
     for (let i = 0; i < 5; i++)
       assert.equal(await save(db, sample, "test", "key" + i), i < 4);
-    assert.equal(
-      (await db.query("select count(*)::int n from leads")).rows[0].n,
-      7,
-    );
-    await db.exec(
-      "update enquiry_limits set expires_at=now()-interval '1 second'",
-    );
+    assert.equal(await count(db), 7);
+    await db.prepare("update enquiry_limits set expires_at=1").run();
     assert.equal(await save(db), true);
     await assert.rejects(
-      db.exec("update leads set status='hacked'"),
-      /check constraint/,
+      db.prepare("update leads set status='hacked'").run(),
+      /CHECK constraint/,
     );
-    const r = (await db.query("select * from leads")).rows[0];
-    assert.equal(
-      (await db.query("select public.search_leads('98765 43210','new',0) item"))
-        .rows[0].item.total,
-      8,
-    );
-    assert.equal(
-      (await db.query("select public.search_leads('Hotel','won',0) item"))
-        .rows[0].item.total,
-      0,
-    );
-    assert.equal(r.status, "new");
-    assert.equal(r.phone, sample.phone);
+    assert.equal((await find(db, "98765 43210", "new")).total, 8);
+    assert.equal((await find(db, "Hotel", "won")).total, 0);
+    assert.equal((await find(db, "hOTEL")).total, 8);
+    assert.equal((await find(db, "%")).total, 0);
+    assert.equal((await find(db, "", "", 1)).rows.length, 0);
+    const [lead] = (await find(db, "")).rows;
+    assert.equal(lead.status, "new");
+    assert.equal(lead.phone, sample.phone);
+    assert.ok(Math.abs(Date.now() - Date.parse(lead.created_at)) < 60000);
+    assert.equal(await changeLead(db, lead.id, "won", "Called"), true);
+    assert.equal(await changeLead(db, "missing", "won", ""), false);
+    const won = await find(db, "called", "won");
+    assert.deepEqual([won.total, won.rows[0].id], [1, lead.id]);
   } finally {
-    await db.close();
+    await close();
+  }
+});
+test("Simultaneous enquiries cannot pass the limit", async () => {
+  const { db, close } = await setup();
+  try {
+    const saved = await Promise.all(Array.from({ length: 10 }, () => save(db)));
+    assert.equal(saved.filter(Boolean).length, 3);
+    assert.equal(await count(db), 3);
+  } finally {
+    await close();
+  }
+});
+test("Admin sessions expire and can be ended", async () => {
+  const { db, close } = await setup();
+  try {
+    await addSession(db, "live", 60);
+    await addSession(db, "old", -1);
+    assert.equal(await hasSession(db, "live"), true);
+    assert.equal(await hasSession(db, "old"), false);
+    assert.equal(await hasSession(db, "unknown"), false);
+    await endSession(db, "live");
+    assert.equal(await hasSession(db, "live"), false);
+  } finally {
+    await close();
   }
 });
 test("CSV protects quoted fields, formulas and newlines", () => {

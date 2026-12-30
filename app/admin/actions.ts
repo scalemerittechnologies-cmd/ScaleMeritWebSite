@@ -2,9 +2,16 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { allowed, authorized, cookieName } from "@/lib/admin";
-import { authClient, database } from "@/lib/database";
-import { type Filters, type Lead, statuses } from "@/lib/records";
+import {
+  authorized,
+  cookieName,
+  sessionAge,
+  startSession,
+  stopSession,
+  validLogin,
+} from "@/lib/admin";
+import { type Filters, pageSize, statuses } from "@/lib/records";
+import { changeLead, searchLeads } from "@/lib/store";
 
 export async function login(form: FormData) {
   const credentials = z
@@ -14,27 +21,20 @@ export async function login(form: FormData) {
     })
     .safeParse({ email: form.get("email"), password: form.get("password") });
   let signedIn = false;
-  if (credentials.success && allowed(credentials.data.email)) {
+  if (
+    credentials.success &&
+    validLogin(credentials.data.email, credentials.data.password)
+  ) {
     try {
-      const { data, error } = await authClient().signInWithPassword(
-        credentials.data,
-      );
-      if (
-        !error &&
-        data.session &&
-        data.user.email_confirmed_at &&
-        allowed(data.user.email)
-      ) {
-        const jar = await cookies();
-        jar.set(cookieName, data.session.access_token, {
-          httpOnly: true,
-          sameSite: "strict",
-          secure: process.env.NODE_ENV === "production",
-          path: "/admin",
-          maxAge: data.session.expires_in,
-        });
-        signedIn = true;
-      }
+      const token = await startSession();
+      (await cookies()).set(cookieName, token, {
+        httpOnly: true,
+        sameSite: "strict",
+        secure: process.env.NODE_ENV === "production",
+        path: "/admin",
+        maxAge: sessionAge,
+      });
+      signedIn = true;
     } catch {}
   }
   redirect(signedIn ? "/admin" : "/admin?error=login");
@@ -45,7 +45,7 @@ export async function logout() {
   jar.set(cookieName, "", { maxAge: 0, path: "/admin" });
   if (token)
     try {
-      await database().auth.admin.signOut(token, "local");
+      await stopSession(token);
     } catch {}
   redirect("/admin");
 }
@@ -61,14 +61,7 @@ export async function readLeads(input: Filters) {
   try {
     const db = await authorized();
     if (!db) return null;
-    const { search, status, page } = checked.data;
-    const { data, error } = await db.rpc("search_leads", {
-      term: search,
-      filter_status: status,
-      page_number: page,
-    });
-    if (error || !data || !Array.isArray(data.rows)) return null;
-    return { rows: data.rows as Lead[], total: Number(data.total) };
+    return await searchLeads(db, checked.data, pageSize);
   } catch {
     return null;
   }
@@ -85,13 +78,7 @@ export async function updateLead(id: string, status: string, notes: string) {
   try {
     const db = await authorized();
     if (!db) return false;
-    const { error, data } = await db
-      .from("leads")
-      .update({ status, notes })
-      .eq("id", id)
-      .select("id")
-      .single();
-    return !error && data?.id === id;
+    return await changeLead(db, id, status, notes);
   } catch {
     return false;
   }

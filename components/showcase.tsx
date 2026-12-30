@@ -103,7 +103,7 @@ function Dashboard({ sample: s }: { sample: Industry }) {
     <figure className="device" aria-label={s.name + " dashboard sample screen"}>
       <div className="desktop" aria-hidden="true">
         <div className="rail">
-          <Image src="/logo-icon.png" width={33} height={33} alt="" />
+          <Image src="/logo.webp" width={33} height={33} alt="" />
           {[
             LayoutGrid,
             ShoppingBag,
